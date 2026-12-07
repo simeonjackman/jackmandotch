@@ -1,17 +1,42 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 const emit = defineEmits(['navigate'])
+const graphPanel = ref(null)
 const text = ref('')
 const useStemming = ref(false)
 const cutoff = ref(0)
 const graphData = ref(null)
 const errorMessage = ref('')
+const fullscreenError = ref('')
+const isGraphFullscreen = ref(false)
+const selectedWord = ref('')
 
 const visibleEdges = computed(() =>
   graphData.value
     ? graphData.value.edges.filter((edge) => edge.probability >= cutoff.value)
     : [],
+)
+
+const mostLikelyNextEdges = computed(() => {
+  if (!selectedWord.value) return []
+
+  const outgoingEdges = visibleEdges.value.filter((edge) => edge.from === selectedWord.value)
+  if (outgoingEdges.length === 0) return []
+
+  const highestProbability = outgoingEdges.reduce(
+    (highest, edge) => Math.max(highest, edge.probability),
+    0,
+  )
+
+  return outgoingEdges.filter((edge) => edge.probability === highestProbability)
+})
+const mostLikelyEdgesSet = computed(() => new Set(mostLikelyNextEdges.value))
+const mostLikelyNextWords = computed(
+  () => new Set(mostLikelyNextEdges.value.map((edge) => edge.to)),
+)
+const highlightedWords = computed(
+  () => new Set(selectedWord.value ? [selectedWord.value, ...mostLikelyNextWords.value] : []),
 )
 
 const graphLayout = computed(() => {
@@ -88,6 +113,7 @@ function stemWord(word) {
 
 function calculateGraph() {
   errorMessage.value = ''
+  selectedWord.value = ''
   const matches = text.value.toLocaleLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []
 
   if (matches.length < 2) {
@@ -136,6 +162,43 @@ function shortLabel(word) {
   return word.length > 9 ? `${word.slice(0, 8)}…` : word
 }
 
+function selectWord(word) {
+  selectedWord.value = selectedWord.value === word ? '' : word
+}
+
+function isMostLikelyEdge(edge) {
+  return mostLikelyEdgesSet.value.has(edge)
+}
+
+function graphEdgeStyle(edge) {
+  const isHighlighted = isMostLikelyEdge(edge)
+  return {
+    stroke: isHighlighted ? '#c56347' : '#a8b7ae',
+    strokeWidth: isHighlighted ? 2.5 : 1.15,
+    opacity: selectedWord.value ? (isHighlighted ? 1 : 0.15) : 0.8,
+  }
+}
+
+function graphLabelStyle(edge) {
+  const isHighlighted = isMostLikelyEdge(edge)
+  return {
+    fill: isHighlighted ? '#ad5036' : '#536c60',
+    fontWeight: isHighlighted ? 700 : 400,
+    opacity: selectedWord.value ? (isHighlighted ? 1 : 0.2) : 1,
+  }
+}
+
+function graphNodeStyle(word) {
+  const isSelected = word === selectedWord.value
+  const isMostLikely = mostLikelyNextWords.value.has(word)
+
+  return {
+    fill: isSelected ? '#fff0e9' : isMostLikely ? '#e5f2e8' : '#eff5f0',
+    stroke: isSelected ? '#c56347' : isMostLikely ? '#5d9c72' : '#79a28d',
+    strokeWidth: isSelected || isMostLikely ? 2.5 : 1.3,
+  }
+}
+
 function edgeCoordinates(edge) {
   const from = graphLayout.value.positions.get(edge.from)
   const to = graphLayout.value.positions.get(edge.to)
@@ -181,6 +244,42 @@ function edgeCoordinates(edge) {
 function goHome(event) {
   emit('navigate', event, '/')
 }
+
+function updateFullscreenState() {
+  isGraphFullscreen.value = document.fullscreenElement === graphPanel.value
+}
+
+async function toggleFullscreen() {
+  fullscreenError.value = ''
+  const panel = graphPanel.value
+
+  if (!panel) {
+    fullscreenError.value = 'The graph panel is not available for fullscreen.'
+    return
+  }
+
+  try {
+    if (document.fullscreenElement === panel) {
+      await document.exitFullscreen()
+    } else if (typeof panel.requestFullscreen === 'function') {
+      await panel.requestFullscreen()
+    } else {
+      fullscreenError.value = 'Fullscreen is not supported in this browser.'
+    }
+  } catch (error) {
+    console.error('Unable to change graph fullscreen mode.', error)
+    fullscreenError.value = 'Fullscreen could not be changed. Check your browser permissions and try again.'
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('fullscreenchange', updateFullscreenState)
+  updateFullscreenState()
+})
+
+onUnmounted(() => {
+  document.removeEventListener('fullscreenchange', updateFullscreenState)
+})
 
 const exampleText =
   'A little word can lead to another word. Another word can lead to a new idea, and a new idea can lead to another story.'
@@ -274,7 +373,8 @@ const exampleText =
       </section>
 
       <section
-        class="min-w-0 rounded-[14px] border border-[#e2e8e2] bg-[rgba(255,255,255,0.82)] p-[22px] shadow-[0_8px_30px_rgba(39,59,48,0.035)] max-[900px]:p-[17px] max-[700px]:p-[19px]"
+        ref="graphPanel"
+        class="graph-panel min-w-0 rounded-[14px] border border-[#e2e8e2] bg-[rgba(255,255,255,0.82)] p-[22px] shadow-[0_8px_30px_rgba(39,59,48,0.035)] max-[900px]:p-[17px] max-[700px]:p-[19px]"
         aria-labelledby="graph-title"
       >
         <div class="flex min-h-[35px] items-start justify-between gap-3">
@@ -284,11 +384,26 @@ const exampleText =
               Word relationships
             </h2>
           </div>
-          <span
-            v-if="graphData"
-            class="inline-flex items-center gap-[6px] font-mono text-[9px] text-[#648277]"
-          ><span class="size-[6px] rounded-full bg-[#6ba085]"></span> Graph ready</span>
+          <div class="flex items-center gap-3">
+            <span
+              v-if="graphData"
+              class="inline-flex items-center gap-[6px] font-mono text-[9px] text-[#648277]"
+            ><span class="size-[6px] rounded-full bg-[#6ba085]"></span> Graph ready</span>
+            <button
+              v-if="graphData"
+              class="cursor-pointer rounded-md border border-[#dce6de] bg-[#f7faf7] px-2.5 py-1.5 text-[10px] font-semibold text-[#4c7060] transition hover:border-[#afc7b7] hover:bg-[#edf4ee] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4b826f]"
+              type="button"
+              :aria-pressed="isGraphFullscreen"
+              :aria-label="isGraphFullscreen ? 'Exit fullscreen graph' : 'View graph fullscreen'"
+              @click="toggleFullscreen"
+            >{{ isGraphFullscreen ? 'Exit fullscreen' : 'Fullscreen' }}</button>
+          </div>
         </div>
+        <p
+          v-if="fullscreenError"
+          class="mt-2 text-[11px] text-[#a74637]"
+          role="alert"
+        >{{ fullscreenError }}</p>
 
         <template v-if="graphData">
           <div class="mt-[22px] rounded-[9px] border border-[#e7ece7] bg-[#fafbf9] px-[14px] pb-[10px] pt-3">
@@ -331,6 +446,35 @@ const exampleText =
           </div>
 
           <div
+            v-if="selectedWord"
+            class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#f0dfd3] bg-[#fffaf6] px-3 py-2"
+            role="status"
+            aria-live="polite"
+          >
+            <strong class="mr-1 text-[10px] font-semibold text-[#6d574a]">
+              Most likely after {{ selectedWord }}:
+            </strong>
+            <template v-if="mostLikelyNextEdges.length">
+              <span
+                v-for="edge in mostLikelyNextEdges"
+                :key="`${edge.from}-${edge.to}`"
+                class="inline-flex items-center gap-1 rounded-full bg-[#f7e7dc] px-2 py-1 text-[10px] font-semibold text-[#9b5037]"
+              >
+                {{ edge.to }}
+                <span class="font-mono text-[9px]">{{ formatProbability(edge.probability) }}</span>
+              </span>
+            </template>
+            <span v-else class="text-[10px] text-[#927f72]">
+              No following words meet the current cutoff.
+            </span>
+            <button
+              class="ml-auto cursor-pointer border-0 bg-transparent text-[10px] font-semibold text-[#8b6754] underline underline-offset-2 hover:text-[#5d4334]"
+              type="button"
+              @click="selectedWord = ''"
+            >Clear</button>
+          </div>
+
+          <div
             v-if="visibleEdges.length"
             class="graph-viewport flex h-[393px] max-w-full items-start justify-start overflow-auto border-b border-[#edf0ec] max-[700px]:h-[350px]"
             aria-live="polite"
@@ -340,8 +484,8 @@ const exampleText =
               :width="graphLayout.size"
               :height="graphLayout.size"
               :viewBox="`0 0 ${graphLayout.size} ${graphLayout.size}`"
-              role="img"
-              :aria-label="`Word graph with ${graphStats.connections} connections`"
+              role="group"
+              :aria-label="`Word graph with ${graphStats.connections} connections. Select a word to highlight its most likely next words.`"
             >
               <defs>
                 <marker
@@ -366,6 +510,7 @@ const exampleText =
                     v-if="edgeCoordinates(edge)"
                     :d="edgeCoordinates(edge).d"
                     class="fill-none stroke-[#a8b7ae] opacity-80 [stroke-width:1.15]"
+                    :style="graphEdgeStyle(edge)"
                     marker-end="url(#arrowhead)"
                   />
                   <text
@@ -373,16 +518,30 @@ const exampleText =
                     class="fill-[#536c60] font-mono text-[10px] [dominant-baseline:middle] [paint-order:stroke] [stroke:#fff] [stroke-width:4px] [text-anchor:middle]"
                     :x="edgeCoordinates(edge).labelX"
                     :y="edgeCoordinates(edge).labelY"
+                    :style="graphLabelStyle(edge)"
                   >{{ formatProbability(edge.probability) }}</text>
                 </g>
               </g>
-              <g v-for="word in graphLayout.nodeWords" :key="word" class="graph-node">
+              <g
+                v-for="word in graphLayout.nodeWords"
+                :key="word"
+                class="graph-node cursor-pointer focus-visible:outline-none focus-visible:[filter:drop-shadow(0_0_4px_#c56347)]"
+                role="button"
+                tabindex="0"
+                :aria-label="`Highlight most likely next words after ${word}`"
+                :aria-pressed="selectedWord === word"
+                :opacity="selectedWord && !highlightedWords.has(word) ? 0.25 : 1"
+                @click="selectWord(word)"
+                @keydown.enter.prevent="selectWord(word)"
+                @keydown.space.prevent="selectWord(word)"
+              >
                 <title>{{ word }}</title>
                 <circle
                   class="fill-[#eff5f0] stroke-[#79a28d] [stroke-width:1.3]"
                   :cx="graphLayout.positions.get(word).x"
                   :cy="graphLayout.positions.get(word).y"
                   r="36"
+                  :style="graphNodeStyle(word)"
                 />
                 <text
                   class="fill-[#34594b] font-sans text-[10px] font-semibold [dominant-baseline:middle] [text-anchor:middle]"
