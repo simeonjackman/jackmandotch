@@ -5,6 +5,7 @@ const emit = defineEmits(['navigate'])
 const graphPanel = ref(null)
 const text = ref('')
 const useStemming = ref(false)
+const usePunctuation = ref(false)
 const cutoff = ref(0)
 const graphData = ref(null)
 const errorMessage = ref('')
@@ -15,6 +16,8 @@ const sequenceLength = ref(5)
 const probabilisticSelection = ref(false)
 const generatedSequence = ref('')
 const sequenceNotice = ref('')
+const punctuationToken = '[punctuation]'
+const textTokens = computed(() => tokenizeText(text.value, usePunctuation.value))
 
 const visibleEdges = computed(() =>
   graphData.value
@@ -34,6 +37,13 @@ const mostLikelyNextEdges = computed(() => {
   )
 
   return outgoingEdges.filter((edge) => edge.probability === highestProbability)
+})
+const observedNextEdges = computed(() => {
+  if (!selectedWord.value || !graphData.value) return []
+
+  return graphData.value.edges
+    .filter((edge) => edge.from === selectedWord.value)
+    .sort((first, second) => second.probability - first.probability || first.to.localeCompare(second.to))
 })
 const mostLikelyEdgesSet = computed(() => new Set(mostLikelyNextEdges.value))
 const mostLikelyNextWords = computed(
@@ -117,19 +127,30 @@ function stemWord(word) {
   return stem
 }
 
+function tokenizeText(value, includePunctuation) {
+  const pattern = includePunctuation
+    ? /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*|[?.!]+/gu
+    : /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu
+  const matches = value.toLocaleLowerCase().match(pattern) ?? []
+
+  return matches.map((token) => (/^[?.!]+$/u.test(token) ? punctuationToken : token))
+}
+
 function calculateGraph() {
   errorMessage.value = ''
   selectedWord.value = ''
   clearGeneratedSequence()
-  const matches = text.value.toLocaleLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []
+  const matches = textTokens.value
 
   if (matches.length < 2) {
     graphData.value = null
-    errorMessage.value = 'Add at least two words to calculate a graph.'
+    errorMessage.value = 'Add at least two words or punctuation tokens to calculate a graph.'
     return
   }
 
-  const words = matches.map((word) => (useStemming.value ? stemWord(word) : word))
+  const words = matches.map((word) =>
+    word === punctuationToken || !useStemming.value ? word : stemWord(word),
+  )
   const followingCounts = new Map()
   const sourceCounts = new Map()
 
@@ -166,6 +187,7 @@ function formatProbability(probability) {
 }
 
 function shortLabel(word) {
+  if (word === punctuationToken) return punctuationToken
   return word.length > 9 ? `${word.slice(0, 8)}…` : word
 }
 
@@ -407,9 +429,24 @@ const exampleText =
           class="mt-5 min-h-[222px] w-full resize-y rounded-[9px] border border-[#e3e9e3] bg-[#fbfcfa] px-4 py-[15px] text-xs leading-[1.75] text-[#334842] outline-none transition placeholder:text-[#aab4ae] focus:border-[#94b5a6] focus:shadow-[0_0_0_3px_rgba(75,135,113,0.1)] max-[700px]:min-h-[185px]"
         ></textarea>
         <div class="mt-2 flex justify-between gap-2.5 text-[10px] text-[#9aa59f] max-[420px]:text-[9px]">
-          <span>Words are counted in sequence, punctuation ignored.</span>
-          <span>{{ text.trim() ? text.trim().split(/\s+/).length : 0 }} words</span>
+          <span>{{ usePunctuation ? '?, !, and . become [punctuation] tokens.' : 'Punctuation is ignored.' }}</span>
+          <span>{{ textTokens.length }} {{ usePunctuation ? 'tokens' : 'words' }}</span>
         </div>
+
+        <label class="mt-[17px] flex min-h-[63px] cursor-pointer items-center gap-[11px] py-2.5">
+          <input v-model="usePunctuation" class="peer sr-only" type="checkbox" />
+          <span
+            class="size-[17px] flex-none rounded border border-[#cbd6ce] bg-white transition peer-checked:border-[#4b826f] peer-checked:bg-[#4b826f] peer-checked:shadow-[inset_0_0_0_3px_#fff] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#4b826f]"
+            aria-hidden="true"
+          ></span>
+          <span class="grid gap-[3px]">
+            <strong class="text-[11px] font-semibold text-[#40564e]">Use punctuation</strong>
+            <small class="text-[10px] text-[#929e97]">
+              Include ?, !, and . as [punctuation] tokens.
+            </small>
+          </span>
+          <span class="ml-auto font-mono text-[8px] tracking-[0.06em] text-[#a0aaa4]">OPTIONAL</span>
+        </label>
 
         <label class="mt-[17px] flex min-h-[63px] cursor-pointer items-center gap-[11px] py-2.5">
           <input v-model="useStemming" class="peer sr-only" type="checkbox" />
@@ -503,7 +540,7 @@ const exampleText =
             </div>
             <div class="flex items-baseline gap-1.5 max-[420px]:gap-1">
               <strong class="font-sans text-sm font-bold text-[#40594e]">{{ graphStats.uniqueWords }}</strong>
-              <span class="text-[9px] text-[#95a099] max-[420px]:text-[8px]">unique words</span>
+              <span class="text-[9px] text-[#95a099] max-[420px]:text-[8px]">unique tokens</span>
             </div>
             <span
               v-if="graphData.stemming"
@@ -518,11 +555,11 @@ const exampleText =
             <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[#f0dfd3] bg-[#fffaf6] px-3 py-2">
               <div class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
                 <strong class="mr-1 text-[10px] font-semibold text-[#6d574a]">
-                  Most likely after {{ selectedWord }}:
+                  Observed after {{ selectedWord }}:
                 </strong>
-                <template v-if="mostLikelyNextEdges.length">
+                <template v-if="observedNextEdges.length">
                   <span
-                    v-for="edge in mostLikelyNextEdges"
+                    v-for="edge in observedNextEdges"
                     :key="`${edge.from}-${edge.to}`"
                     class="inline-flex items-center gap-1 rounded-full bg-[#f7e7dc] px-2 py-1 text-[10px] font-semibold text-[#9b5037]"
                   >
@@ -531,7 +568,7 @@ const exampleText =
                   </span>
                 </template>
                 <span v-else class="text-[10px] text-[#927f72]">
-                  No following words meet the current cutoff.
+                  No following words were observed.
                 </span>
               </div>
               <button
@@ -559,7 +596,7 @@ const exampleText =
                     class="cutoff-slider h-[14px] w-full cursor-pointer appearance-none bg-transparent"
                     type="range"
                     min="1"
-                    max="10"
+                    max="20"
                     step="1"
                   />
                 </div>
@@ -685,6 +722,7 @@ const exampleText =
                   class="fill-[#34594b] font-sans text-[10px] font-semibold [dominant-baseline:middle] [text-anchor:middle]"
                   :x="graphLayout.positions.get(word).x"
                   :y="graphLayout.positions.get(word).y + 4"
+                  :style="word === punctuationToken ? { fontSize: '8px' } : undefined"
                 >{{ shortLabel(word) }}</text>
               </g>
             </svg>
@@ -741,7 +779,7 @@ const exampleText =
 
     <footer class="mt-[22px] flex justify-between gap-3 text-[9px] text-[#9aa59f] max-[700px]:flex-col">
       <span>
-        Each connection is the probability that a word follows another, based on the text provided.
+        Each connection is the probability that a word or punctuation token follows another, based on the text provided.
       </span>
       <span class="whitespace-nowrap">
         jackman.ch <i class="px-1 not-italic text-[#c28a69]">·</i> Word graph
