@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const emit = defineEmits(['navigate'])
 const graphPanel = ref(null)
@@ -11,6 +11,10 @@ const errorMessage = ref('')
 const fullscreenError = ref('')
 const isGraphFullscreen = ref(false)
 const selectedWord = ref('')
+const sequenceLength = ref(5)
+const probabilisticSelection = ref(false)
+const generatedSequence = ref('')
+const sequenceNotice = ref('')
 
 const visibleEdges = computed(() =>
   graphData.value
@@ -38,6 +42,8 @@ const mostLikelyNextWords = computed(
 const highlightedWords = computed(
   () => new Set(selectedWord.value ? [selectedWord.value, ...mostLikelyNextWords.value] : []),
 )
+
+watch([sequenceLength, probabilisticSelection], clearGeneratedSequence)
 
 const graphLayout = computed(() => {
   const nodeWords = [...new Set(visibleEdges.value.flatMap((edge) => [edge.from, edge.to]))]
@@ -114,6 +120,7 @@ function stemWord(word) {
 function calculateGraph() {
   errorMessage.value = ''
   selectedWord.value = ''
+  clearGeneratedSequence()
   const matches = text.value.toLocaleLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []
 
   if (matches.length < 2) {
@@ -164,6 +171,65 @@ function shortLabel(word) {
 
 function selectWord(word) {
   selectedWord.value = selectedWord.value === word ? '' : word
+  clearGeneratedSequence()
+}
+
+function clearGeneratedSequence() {
+  generatedSequence.value = ''
+  sequenceNotice.value = ''
+}
+
+function pickNextEdge(outgoingEdges) {
+  if (probabilisticSelection.value) {
+    const selection = Math.random()
+    let cumulativeProbability = 0
+
+    for (const edge of outgoingEdges) {
+      cumulativeProbability += edge.probability
+      if (selection < cumulativeProbability) return edge
+    }
+
+    return outgoingEdges[outgoingEdges.length - 1]
+  }
+
+  const highestProbability = outgoingEdges.reduce(
+    (highest, edge) => Math.max(highest, edge.probability),
+    0,
+  )
+
+  return outgoingEdges
+    .filter((edge) => edge.probability === highestProbability)
+    .sort((a, b) => a.to.localeCompare(b.to))[0]
+}
+
+function generateSequence() {
+  clearGeneratedSequence()
+
+  if (!selectedWord.value || !graphData.value) {
+    sequenceNotice.value = 'Select a word in the graph before generating a sequence.'
+    return
+  }
+
+  const sequence = [selectedWord.value]
+  let currentWord = selectedWord.value
+
+  for (let index = 0; index < sequenceLength.value; index += 1) {
+    const outgoingEdges = graphData.value.edges.filter((edge) => edge.from === currentWord)
+
+    if (outgoingEdges.length === 0) {
+      const generatedCount = sequence.length - 1
+      sequenceNotice.value =
+        generatedCount === 0
+          ? `No following word was observed after “${currentWord}”.`
+          : `Stopped after ${generatedCount} generated word${generatedCount === 1 ? '' : 's'}; no following word was observed after “${currentWord}”.`
+      break
+    }
+
+    currentWord = pickNextEdge(outgoingEdges).to
+    sequence.push(currentWord)
+  }
+
+  generatedSequence.value = sequence.join(' ')
 }
 
 function isMostLikelyEdge(edge) {
@@ -447,31 +513,103 @@ const exampleText =
 
           <div
             v-if="selectedWord"
-            class="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-[#f0dfd3] bg-[#fffaf6] px-3 py-2"
-            role="status"
-            aria-live="polite"
+            class="mt-3 space-y-3"
           >
-            <strong class="mr-1 text-[10px] font-semibold text-[#6d574a]">
-              Most likely after {{ selectedWord }}:
-            </strong>
-            <template v-if="mostLikelyNextEdges.length">
-              <span
-                v-for="edge in mostLikelyNextEdges"
-                :key="`${edge.from}-${edge.to}`"
-                class="inline-flex items-center gap-1 rounded-full bg-[#f7e7dc] px-2 py-1 text-[10px] font-semibold text-[#9b5037]"
+            <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[#f0dfd3] bg-[#fffaf6] px-3 py-2">
+              <div class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
+                <strong class="mr-1 text-[10px] font-semibold text-[#6d574a]">
+                  Most likely after {{ selectedWord }}:
+                </strong>
+                <template v-if="mostLikelyNextEdges.length">
+                  <span
+                    v-for="edge in mostLikelyNextEdges"
+                    :key="`${edge.from}-${edge.to}`"
+                    class="inline-flex items-center gap-1 rounded-full bg-[#f7e7dc] px-2 py-1 text-[10px] font-semibold text-[#9b5037]"
+                  >
+                    {{ edge.to }}
+                    <span class="font-mono text-[9px]">{{ formatProbability(edge.probability) }}</span>
+                  </span>
+                </template>
+                <span v-else class="text-[10px] text-[#927f72]">
+                  No following words meet the current cutoff.
+                </span>
+              </div>
+              <button
+                class="ml-auto cursor-pointer border-0 bg-transparent text-[10px] font-semibold text-[#8b6754] underline underline-offset-2 hover:text-[#5d4334]"
+                type="button"
+                @click="selectWord(selectedWord)"
+              >Clear</button>
+            </div>
+
+            <div class="rounded-lg border border-[#e7ece7] bg-[#fafbf9] p-3">
+              <div class="flex flex-wrap items-end gap-3">
+                <div class="min-w-[160px] flex-1">
+                  <div class="mb-1 flex items-center justify-between">
+                    <label class="text-[10px] font-semibold text-[#53675e]" for="sequence-length">
+                      Next words
+                    </label>
+                    <output
+                      class="min-w-8 rounded bg-[#e9f1eb] px-1.5 py-0.5 text-center font-mono text-[10px] text-[#416e5c]"
+                      for="sequence-length"
+                    >{{ sequenceLength }}</output>
+                  </div>
+                  <input
+                    id="sequence-length"
+                    v-model.number="sequenceLength"
+                    class="cutoff-slider h-[14px] w-full cursor-pointer appearance-none bg-transparent"
+                    type="range"
+                    min="1"
+                    max="10"
+                    step="1"
+                  />
+                </div>
+                <label class="flex min-h-9 cursor-pointer items-center gap-2">
+                  <input v-model="probabilisticSelection" class="peer sr-only" type="checkbox" />
+                  <span
+                    class="size-[15px] flex-none rounded border border-[#cbd6ce] bg-white transition peer-checked:border-[#4b826f] peer-checked:bg-[#4b826f] peer-checked:shadow-[inset_0_0_0_3px_#fff] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#4b826f]"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="text-[10px] font-semibold text-[#53675e]">Probabilistic selection</span>
+                </label>
+                <button
+                  class="flex min-h-9 cursor-pointer items-center gap-2 rounded-[7px] border-0 bg-[#315f53] px-3 text-[10px] font-semibold text-white transition hover:bg-[#264f44] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4b826f]"
+                  type="button"
+                  @click="generateSequence"
+                >Generate sequence <span aria-hidden="true">↗</span></button>
+              </div>
+              <p class="mt-1 text-[9px] text-[#98a39c]">
+                Generates the selected word followed by up to {{ sequenceLength }}
+                {{ sequenceLength === 1 ? 'word' : 'words' }} from observed transitions.
+              </p>
+              <p class="mt-1 text-[9px] text-[#98a39c]">
+                {{
+                  probabilisticSelection
+                    ? 'Each next word is sampled according to its observed probability.'
+                    : 'Each step follows the most likely next word.'
+                }}
+              </p>
+
+              <div
+                v-if="generatedSequence"
+                class="mt-3 rounded-md border border-[#dfe8df] bg-white px-3 py-2.5"
+                role="region"
+                aria-label="Generated text sequence"
+                aria-live="polite"
               >
-                {{ edge.to }}
-                <span class="font-mono text-[9px]">{{ formatProbability(edge.probability) }}</span>
-              </span>
-            </template>
-            <span v-else class="text-[10px] text-[#927f72]">
-              No following words meet the current cutoff.
-            </span>
-            <button
-              class="ml-auto cursor-pointer border-0 bg-transparent text-[10px] font-semibold text-[#8b6754] underline underline-offset-2 hover:text-[#5d4334]"
-              type="button"
-              @click="selectedWord = ''"
-            >Clear</button>
+                <p class="text-[9px] font-semibold uppercase tracking-[0.06em] text-[#91a098]">
+                  Generated sequence
+                </p>
+                <p class="mt-1 break-words text-sm leading-relaxed text-[#34594b]">
+                  {{ generatedSequence }}
+                </p>
+                <p v-if="sequenceNotice" class="mt-1 text-[10px] text-[#927f72]">
+                  {{ sequenceNotice }}
+                </p>
+              </div>
+              <p v-else-if="sequenceNotice" class="mt-2 text-[10px] text-[#a74637]" role="alert">
+                {{ sequenceNotice }}
+              </p>
+            </div>
           </div>
 
           <div
