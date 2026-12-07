@@ -46,10 +46,7 @@ onUnmounted(() => {
         href="/"
         @click="navigate($event, '/')"
       >
-        <span
-          class="grid size-[30px] place-items-center rounded-[9px] bg-[#233b37] text-base leading-none text-white"
-          aria-hidden="true"
-        >j.</span>
+        <img class="size-[30px] object-contain" src="/favicon.ico" alt="" />
         <span>jackman.ch</span>
       </a>
       <nav
