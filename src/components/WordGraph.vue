@@ -1,0 +1,454 @@
+<script setup>
+import { computed, ref } from 'vue'
+
+const emit = defineEmits(['navigate'])
+const text = ref('')
+const useStemming = ref(false)
+const cutoff = ref(0)
+const graphData = ref(null)
+const errorMessage = ref('')
+
+const visibleEdges = computed(() =>
+  graphData.value
+    ? graphData.value.edges.filter((edge) => edge.probability >= cutoff.value)
+    : [],
+)
+
+const graphLayout = computed(() => {
+  const nodeWords = [...new Set(visibleEdges.value.flatMap((edge) => [edge.from, edge.to]))]
+    .sort((a, b) => a.localeCompare(b))
+  const radius = Math.max(130, (nodeWords.length * 58) / (Math.PI * 2))
+  const size = Math.ceil(radius * 2 + 120)
+  const center = size / 2
+  const positions = new Map(
+    nodeWords.map((word, index) => {
+      const angle = (index / nodeWords.length) * Math.PI * 2 - Math.PI / 2
+      return [
+        word,
+        {
+          x: center + Math.cos(angle) * radius,
+          y: center + Math.sin(angle) * radius,
+        },
+      ]
+    }),
+  )
+
+  return { nodeWords, positions, size }
+})
+
+const graphStats = computed(() => {
+  if (!graphData.value) return null
+  return {
+    words: graphData.value.wordCount,
+    uniqueWords: graphData.value.uniqueWordCount,
+    transitions: graphData.value.transitionCount,
+    connections: visibleEdges.value.length,
+  }
+})
+
+function stemWord(word) {
+  let stem = word
+
+  if (stem.length > 4 && stem.endsWith('ies')) {
+    stem = `${stem.slice(0, -3)}y`
+  } else if (stem.length > 4 && stem.endsWith('ied')) {
+    stem = `${stem.slice(0, -3)}y`
+  } else if (stem.length > 5 && stem.endsWith('sses')) {
+    stem = stem.slice(0, -2)
+  } else if (stem.length > 4 && stem.endsWith('s') && !/(ss|us|is)$/.test(stem)) {
+    stem = stem.slice(0, -1)
+  }
+
+  if (stem.length > 5 && stem.endsWith('ly')) {
+    stem = stem.slice(0, -2)
+  }
+
+  if (stem.length > 4 && /(ingly|edly|ing|ed)$/.test(stem)) {
+    const suffix = stem.match(/(ingly|edly|ing|ed)$/)?.[0] ?? ''
+    const base = stem.slice(0, -suffix.length)
+    if (/[aeiouy]/.test(base)) {
+      stem = base
+      if (/(.)\1$/.test(stem) && !/(ll|ss|zz)$/.test(stem)) {
+        stem = stem.slice(0, -1)
+      } else if (/(at|bl|iz)$/.test(stem)) {
+        stem += 'e'
+      } else if (
+        stem.length >= 3 &&
+        !/[aeiouy]$/.test(stem) &&
+        /[aeiouy]/.test(stem.slice(-2, -1)) &&
+        !/[wxy]$/.test(stem)
+      ) {
+        stem += 'e'
+      }
+    }
+  }
+
+  return stem
+}
+
+function calculateGraph() {
+  errorMessage.value = ''
+  const matches = text.value.toLocaleLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []
+
+  if (matches.length < 2) {
+    graphData.value = null
+    errorMessage.value = 'Add at least two words to calculate a graph.'
+    return
+  }
+
+  const words = matches.map((word) => (useStemming.value ? stemWord(word) : word))
+  const followingCounts = new Map()
+  const sourceCounts = new Map()
+
+  for (let index = 0; index < words.length - 1; index += 1) {
+    const from = words[index]
+    const to = words[index + 1]
+    const key = `${from}\u0000${to}`
+
+    followingCounts.set(key, (followingCounts.get(key) ?? 0) + 1)
+    sourceCounts.set(from, (sourceCounts.get(from) ?? 0) + 1)
+  }
+
+  const edges = [...followingCounts].map(([key, count]) => {
+    const [from, to] = key.split('\u0000')
+    return {
+      from,
+      to,
+      count,
+      probability: count / sourceCounts.get(from),
+    }
+  })
+
+  graphData.value = {
+    edges,
+    stemming: useStemming.value,
+    wordCount: words.length,
+    uniqueWordCount: new Set(words).size,
+    transitionCount: words.length - 1,
+  }
+}
+
+function formatProbability(probability) {
+  return probability < 0.01 ? probability.toFixed(3) : probability.toFixed(2)
+}
+
+function shortLabel(word) {
+  return word.length > 9 ? `${word.slice(0, 8)}…` : word
+}
+
+function edgeCoordinates(edge) {
+  const from = graphLayout.value.positions.get(edge.from)
+  const to = graphLayout.value.positions.get(edge.to)
+  if (!from || !to) return null
+
+  if (edge.from === edge.to) {
+    return {
+      loop: true,
+      d: `M ${from.x + 23} ${from.y - 28} C ${from.x + 96} ${from.y - 91}, ${from.x + 103} ${from.y + 44}, ${from.x + 30} ${from.y + 18}`,
+      labelX: from.x + 72,
+      labelY: from.y - 37,
+    }
+  }
+
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const length = Math.hypot(dx, dy) || 1
+  const nodeRadius = 36
+  const startX = from.x + (dx / length) * nodeRadius
+  const startY = from.y + (dy / length) * nodeRadius
+  const endX = to.x - (dx / length) * nodeRadius
+  const endY = to.y - (dy / length) * nodeRadius
+  const midpointX = (startX + endX) / 2
+  const midpointY = (startY + endY) / 2
+  const reverseExists = visibleEdges.value.some(
+    (other) => other.from === edge.to && other.to === edge.from,
+  )
+  const curveOffset = reverseExists ? 18 : 0
+  const perpendicularX = -dy / length
+  const perpendicularY = dx / length
+  const controlX = midpointX + perpendicularX * curveOffset
+  const controlY = midpointY + perpendicularY * curveOffset
+  const labelOffset = reverseExists ? curveOffset / 2 + 8 : 11
+
+  return {
+    loop: false,
+    d: `M ${startX} ${startY} Q ${controlX} ${controlY} ${endX} ${endY}`,
+    labelX: midpointX + perpendicularX * labelOffset,
+    labelY: midpointY + perpendicularY * labelOffset,
+  }
+}
+
+function goHome(event) {
+  emit('navigate', event, '/')
+}
+
+const exampleText =
+  'A little word can lead to another word. Another word can lead to a new idea, and a new idea can lead to another story.'
+</script>
+
+<template>
+  <main
+    class="mx-auto max-w-[1220px] px-[42px] pb-8 pt-[35px] max-[900px]:px-[26px] max-[700px]:px-[18px] max-[700px]:py-[26px]"
+  >
+    <a
+      class="inline-flex items-center gap-2 text-xs font-semibold text-[#73827a] transition-colors hover:text-[#233b37] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4b826f]"
+      href="/"
+      @click="goHome"
+    ><span class="text-base" aria-hidden="true">←</span> All tools</a>
+    <section class="mb-[29px] mt-8 max-[700px]:mb-[22px] max-[700px]:mt-[29px]">
+      <div
+        class="flex items-center gap-[9px] font-mono text-[10px] uppercase tracking-[0.075em] text-[#77877e]"
+      >
+        <span
+          class="size-[7px] rounded-full bg-[#d1845e] shadow-[0_0_0_4px_rgba(209,132,94,0.12)]"
+        ></span>
+        Language tool
+      </div>
+      <h1 class="mt-[13px] font-sans text-[clamp(42px,5vw,56px)] font-semibold leading-[1.08] tracking-[-0.07em] text-[#233b37]">
+        Word <span class="text-[#7a9185]">graph</span>
+      </h1>
+      <p class="mt-2.5 text-[13px] text-[#7b8882]">
+        Explore which words tend to follow each other in your text.
+      </p>
+    </section>
+
+    <div
+      class="grid grid-cols-[minmax(320px,0.86fr)_minmax(480px,1.35fr)] items-stretch gap-[18px] max-[900px]:grid-cols-[minmax(280px,0.8fr)_minmax(360px,1.2fr)] max-[900px]:gap-3 max-[700px]:grid-cols-1"
+    >
+      <section
+        class="min-w-0 rounded-[14px] border border-[#e2e8e2] bg-[rgba(255,255,255,0.82)] p-[22px] shadow-[0_8px_30px_rgba(39,59,48,0.035)] max-[900px]:p-[17px] max-[700px]:p-[19px]"
+        aria-labelledby="input-title"
+      >
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <span class="block font-mono text-[9px] tracking-[0.075em] text-[#91a098]">01 / YOUR TEXT</span>
+            <h2 id="input-title" class="mt-2 font-sans text-[17px] font-bold tracking-[-0.04em] text-[#233b37]">
+              Start with words
+            </h2>
+          </div>
+          <button
+            class="cursor-pointer border-0 bg-transparent py-[3px] text-[11px] font-semibold text-[#608577] hover:text-[#315d50] hover:underline hover:underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4b826f]"
+            type="button"
+            @click="text = exampleText"
+          >Load example</button>
+        </div>
+
+        <label class="sr-only" for="source-text">Text to analyze</label>
+        <textarea
+          id="source-text"
+          v-model="text"
+          placeholder="Paste or type a passage here…"
+          spellcheck="false"
+          class="mt-5 min-h-[222px] w-full resize-y rounded-[9px] border border-[#e3e9e3] bg-[#fbfcfa] px-4 py-[15px] text-xs leading-[1.75] text-[#334842] outline-none transition placeholder:text-[#aab4ae] focus:border-[#94b5a6] focus:shadow-[0_0_0_3px_rgba(75,135,113,0.1)] max-[700px]:min-h-[185px]"
+        ></textarea>
+        <div class="mt-2 flex justify-between gap-2.5 text-[10px] text-[#9aa59f] max-[420px]:text-[9px]">
+          <span>Words are counted in sequence, punctuation ignored.</span>
+          <span>{{ text.trim() ? text.trim().split(/\s+/).length : 0 }} words</span>
+        </div>
+
+        <label class="mt-[17px] flex min-h-[63px] cursor-pointer items-center gap-[11px] py-2.5">
+          <input v-model="useStemming" class="peer sr-only" type="checkbox" />
+          <span
+            class="size-[17px] flex-none rounded border border-[#cbd6ce] bg-white transition peer-checked:border-[#4b826f] peer-checked:bg-[#4b826f] peer-checked:shadow-[inset_0_0_0_3px_#fff] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#4b826f]"
+            aria-hidden="true"
+          ></span>
+          <span class="grid gap-[3px]">
+            <strong class="text-[11px] font-semibold text-[#40564e]">Use stemming</strong>
+            <small class="text-[10px] text-[#929e97]">
+              Group English word forms together, like “walk” and “walking”.
+            </small>
+          </span>
+          <span class="ml-auto font-mono text-[8px] tracking-[0.06em] text-[#a0aaa4]">OPTIONAL</span>
+        </label>
+
+        <button
+          class="mt-[13px] flex min-h-11 w-full cursor-pointer items-center justify-between rounded-[7px] border-0 bg-[#315f53] px-[15px] text-xs font-semibold text-white transition hover:-translate-y-px hover:bg-[#264f44] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4b826f]"
+          type="button"
+          @click="calculateGraph"
+        >
+          Calculate graph <span class="text-base font-normal" aria-hidden="true">↗</span>
+        </button>
+        <p v-if="errorMessage" class="mt-[11px] text-[11px] text-[#a74637]" role="alert">
+          {{ errorMessage }}
+        </p>
+      </section>
+
+      <section
+        class="min-w-0 rounded-[14px] border border-[#e2e8e2] bg-[rgba(255,255,255,0.82)] p-[22px] shadow-[0_8px_30px_rgba(39,59,48,0.035)] max-[900px]:p-[17px] max-[700px]:p-[19px]"
+        aria-labelledby="graph-title"
+      >
+        <div class="flex min-h-[35px] items-start justify-between gap-3">
+          <div>
+            <span class="block font-mono text-[9px] tracking-[0.075em] text-[#91a098]">02 / THE CONNECTIONS</span>
+            <h2 id="graph-title" class="mt-2 font-sans text-[17px] font-bold tracking-[-0.04em] text-[#233b37]">
+              Word relationships
+            </h2>
+          </div>
+          <span
+            v-if="graphData"
+            class="inline-flex items-center gap-[6px] font-mono text-[9px] text-[#648277]"
+          ><span class="size-[6px] rounded-full bg-[#6ba085]"></span> Graph ready</span>
+        </div>
+
+        <template v-if="graphData">
+          <div class="mt-[22px] rounded-[9px] border border-[#e7ece7] bg-[#fafbf9] px-[14px] pb-[10px] pt-3">
+            <div class="flex items-center justify-between">
+              <label class="text-[10px] font-semibold text-[#53675e]" for="cutoff-slider">
+                Minimum probability
+              </label>
+              <output
+                class="min-w-10 rounded bg-[#e9f1eb] px-[6px] py-1 text-center font-mono text-[10px] text-[#416e5c]"
+                for="cutoff-slider"
+              >{{ cutoff.toFixed(2) }}</output>
+            </div>
+            <input
+              id="cutoff-slider"
+              v-model.number="cutoff"
+              class="cutoff-slider mt-2.5 h-[14px] w-full cursor-pointer appearance-none bg-transparent"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+            />
+            <div class="flex justify-between text-[9px] text-[#a0aaa4]">
+              <span>Show all</span><span>Only likely words</span>
+            </div>
+          </div>
+
+          <div class="flex min-h-[46px] items-center gap-[22px] border-b border-[#edf0ec] max-[420px]:gap-3">
+            <div class="flex items-baseline gap-1.5 max-[420px]:gap-1">
+              <strong class="font-sans text-sm font-bold text-[#40594e]">{{ graphStats.connections }}</strong>
+              <span class="text-[9px] text-[#95a099] max-[420px]:text-[8px]">connections shown</span>
+            </div>
+            <div class="flex items-baseline gap-1.5 max-[420px]:gap-1">
+              <strong class="font-sans text-sm font-bold text-[#40594e]">{{ graphStats.uniqueWords }}</strong>
+              <span class="text-[9px] text-[#95a099] max-[420px]:text-[8px]">unique words</span>
+            </div>
+            <span
+              v-if="graphData.stemming"
+              class="ml-auto rounded bg-[#f3eee1] px-1.5 py-1 font-mono text-[8px] tracking-[0.04em] text-[#967e4a]"
+            >STEMMED</span>
+          </div>
+
+          <div
+            v-if="visibleEdges.length"
+            class="graph-viewport flex h-[393px] max-w-full items-start justify-start overflow-auto border-b border-[#edf0ec] max-[700px]:h-[350px]"
+            aria-live="polite"
+          >
+            <svg
+              class="graph-svg m-auto flex-none overflow-visible"
+              :width="graphLayout.size"
+              :height="graphLayout.size"
+              :viewBox="`0 0 ${graphLayout.size} ${graphLayout.size}`"
+              role="img"
+              :aria-label="`Word graph with ${graphStats.connections} connections`"
+            >
+              <defs>
+                <marker
+                  id="arrowhead"
+                  markerWidth="8"
+                  markerHeight="8"
+                  refX="6"
+                  refY="4"
+                  orient="auto"
+                  markerUnits="strokeWidth"
+                >
+                  <path d="M 0 0 L 8 4 L 0 8 z" fill="#9aa9a5" />
+                </marker>
+              </defs>
+              <g class="graph-edges">
+                <g v-for="edge in visibleEdges" :key="`${edge.from}-${edge.to}`">
+                  <title>
+                    {{ edge.from }} → {{ edge.to }}: probability {{ formatProbability(edge.probability) }}
+                    ({{ edge.count }} occurrence{{ edge.count === 1 ? '' : 's' }})
+                  </title>
+                  <path
+                    v-if="edgeCoordinates(edge)"
+                    :d="edgeCoordinates(edge).d"
+                    class="fill-none stroke-[#a8b7ae] opacity-80 [stroke-width:1.15]"
+                    marker-end="url(#arrowhead)"
+                  />
+                  <text
+                    v-if="edgeCoordinates(edge)"
+                    class="fill-[#536c60] font-mono text-[10px] [dominant-baseline:middle] [paint-order:stroke] [stroke:#fff] [stroke-width:4px] [text-anchor:middle]"
+                    :x="edgeCoordinates(edge).labelX"
+                    :y="edgeCoordinates(edge).labelY"
+                  >{{ formatProbability(edge.probability) }}</text>
+                </g>
+              </g>
+              <g v-for="word in graphLayout.nodeWords" :key="word" class="graph-node">
+                <title>{{ word }}</title>
+                <circle
+                  class="fill-[#eff5f0] stroke-[#79a28d] [stroke-width:1.3]"
+                  :cx="graphLayout.positions.get(word).x"
+                  :cy="graphLayout.positions.get(word).y"
+                  r="36"
+                />
+                <text
+                  class="fill-[#34594b] font-sans text-[10px] font-semibold [dominant-baseline:middle] [text-anchor:middle]"
+                  :x="graphLayout.positions.get(word).x"
+                  :y="graphLayout.positions.get(word).y + 4"
+                >{{ shortLabel(word) }}</text>
+              </g>
+            </svg>
+          </div>
+          <div
+            v-else
+            class="flex min-h-[270px] flex-col items-center justify-center text-center"
+            aria-live="polite"
+          >
+            <span class="mb-[13px] grid size-9 place-items-center rounded-full bg-[#eff4ef] text-lg text-[#709080]">
+              ↗
+            </span>
+            <strong class="font-sans text-xs font-bold text-[#52665c]">
+              No connections above {{ cutoff.toFixed(2) }}
+            </strong>
+            <p class="mt-[7px] max-w-[260px] text-[10px] leading-[1.6] text-[#98a39c]">
+              Lower the cutoff to bring more word relationships into view.
+            </p>
+          </div>
+
+          <div class="flex min-h-[34px] items-end justify-between gap-2.5 text-[9px] text-[#9ba69f]">
+            <span class="inline-flex items-center gap-[7px]">
+              <i class="h-px w-4 bg-[#93aa9c]"></i> Probability of the next word
+            </span>
+            <span>Arrows show direction</span>
+          </div>
+        </template>
+
+        <div
+          v-else
+          class="flex min-h-[477px] flex-col items-center justify-center text-center max-[700px]:min-h-[350px]"
+        >
+          <div class="relative mb-[15px] h-[155px] w-[210px]" aria-hidden="true">
+            <span class="absolute left-[62px] top-[62px] h-px w-[94px] origin-left rotate-[14deg] bg-[#c9d6cd]"></span>
+            <span class="absolute left-16 top-[72px] h-px w-[82px] origin-left rotate-[126deg] bg-[#c9d6cd]"></span>
+            <span class="absolute bottom-[29px] left-[105px] h-px w-20 origin-left -rotate-[48deg] bg-[#c9d6cd]"></span>
+            <span class="absolute left-[18px] top-[27px] grid size-[68px] place-items-center rounded-full border border-[#9bb7a5] bg-[#f4f8f3] text-[10px] text-[#567465]">
+              word
+            </span>
+            <span class="absolute right-3 top-[43px] grid size-[68px] place-items-center rounded-full border border-[#9bb7a5] bg-[#f4f8f3] text-[10px] text-[#567465]">
+              next
+            </span>
+            <span class="absolute bottom-px left-[70px] grid size-[68px] place-items-center rounded-full border border-[#9bb7a5] bg-[#f4f8f3] text-[10px] text-[#567465]">
+              again
+            </span>
+          </div>
+          <strong class="font-sans text-xs font-bold text-[#52665c]">Your graph will appear here</strong>
+          <p class="mt-[7px] max-w-[260px] text-[10px] leading-[1.6] text-[#98a39c]">
+            Add a passage and calculate to see word-to-word probabilities.
+          </p>
+        </div>
+      </section>
+    </div>
+
+    <footer class="mt-[22px] flex justify-between gap-3 text-[9px] text-[#9aa59f] max-[700px]:flex-col">
+      <span>
+        Each connection is the probability that a word follows another, based on the text provided.
+      </span>
+      <span class="whitespace-nowrap">
+        jackman.ch <i class="px-1 not-italic text-[#c28a69]">·</i> Word graph
+      </span>
+    </footer>
+  </main>
+</template>

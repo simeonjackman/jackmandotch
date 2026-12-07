@@ -1,1 +1,100 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  font-family: var(--font-sans);
+  color: #233b37;
+  background: #f5f6f2;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-optical-sizing: auto;
+  font-weight: 400;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background:
+    radial-gradient(ellipse at 82% 10%, rgba(226, 236, 226, 0.62), transparent 34rem),
+    #f5f6f2;
+}
+
+@layer base {
+  button,
+  textarea,
+  input {
+    font: inherit;
+  }
+
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
+.cutoff-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #5b917a, #c5d5ca);
+}
+
+.cutoff-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #5b917a, #c5d5ca);
+}
+
+.cutoff-slider::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  appearance: none;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #477965;
+  box-shadow: 0 0 0 1px #477965, 0 1px 3px #9ca9a1;
+}
+
+.cutoff-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: #477965;
+  box-shadow: 0 0 0 1px #477965, 0 1px 3px #9ca9a1;
+}
+
+.cutoff-slider:focus-visible {
+  outline: 2px solid #9ab7a7;
+  outline-offset: 4px;
+}
+
+.graph-viewport {
+  scrollbar-color: #c6d1c9 #f4f6f3;
+  scrollbar-width: thin;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
